@@ -42,6 +42,52 @@ class ScheduleSettings:
     rules: list[ScheduleRule] = field(default_factory=default_schedule_rules)
 
 
+SleepMode = Literal["fake", "real", "hibernate", "screen_off"]
+OthersAction = Literal["pause", "throttle", "leave"]
+
+SLEEP_MODES: tuple[str, ...] = ("fake", "real", "hibernate", "screen_off")
+OTHERS_ACTIONS: tuple[str, ...] = ("pause", "throttle", "leave")
+
+
+@dataclass
+class SleepSettings:
+    # What the Sleep button does on a plain click.
+    default_mode: SleepMode = "fake"
+    countdown_seconds: int = 3
+
+    # Fake sleep: which apps keep running (process names without .exe).
+    keep_apps: list[str] = field(default_factory=lambda: ["vivaldi"])
+    keep_child_processes: bool = True
+    others_action: OthersAction = "pause"
+    pause_new_apps: bool = True
+    trim_memory: bool = True
+    eco_kept_apps: bool = True
+
+    # Screen.
+    black_screen: bool = True
+    hide_taskbar: bool = True
+    dim_displays: bool = True
+    power_off_externals: bool = False
+    show_wake_hint: bool = True
+
+    # ASUS laptops.
+    keyboard_light_off: bool = True
+    whisper_fans: bool = True
+    fan_after_wake: str = "restore"  # restore | standard | performance | whisper
+
+    # Power.
+    power_saver_overlay: bool = True
+    stay_awake_lid_closed: bool = False
+
+    # Waking up.
+    wake_on_mouse_move: bool = True
+    mouse_move_threshold_px: int = 40
+
+    # Safety nets (0 = off).
+    real_sleep_after_minutes: int = 0
+    battery_guard_percent: int = 15
+
+
 @dataclass
 class AppConfig:
     version: int = 1
@@ -53,3 +99,4 @@ class AppConfig:
     startup_enabled: bool = True
     blur_enabled: bool = True
     schedule: ScheduleSettings = field(default_factory=ScheduleSettings)
+    sleep: SleepSettings = field(default_factory=SleepSettings)

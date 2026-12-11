@@ -3,17 +3,60 @@ from __future__ import annotations
 import json
 import os
 import re
+from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
 from .models import (
+    OTHERS_ACTIONS,
+    SLEEP_MODES,
     AppConfig,
     ScheduleRule,
     ScheduleSettings,
+    SleepSettings,
     clamp_brightness,
     default_schedule_rules,
 )
 from .themes import normalize_theme_name
+
+
+def sleep_settings_to_dict(sleep: SleepSettings) -> dict[str, Any]:
+    payload = asdict(sleep)
+    payload["keep_apps"] = [str(name) for name in sleep.keep_apps]
+    return payload
+
+
+def sleep_settings_from_dict(data: dict[str, Any]) -> SleepSettings:
+    sleep = SleepSettings()
+    for item in fields(SleepSettings):
+        if item.name not in data:
+            continue
+        default = getattr(sleep, item.name)
+        raw = data[item.name]
+        try:
+            if isinstance(default, bool):
+                value: Any = bool(raw)
+            elif isinstance(default, int):
+                value = int(raw)
+            elif isinstance(default, list):
+                value = [str(entry).strip() for entry in raw if str(entry).strip()] if isinstance(raw, list) else default
+            else:
+                value = str(raw)
+        except (TypeError, ValueError):
+            continue
+        setattr(sleep, item.name, value)
+
+    if sleep.default_mode not in SLEEP_MODES:
+        sleep.default_mode = "fake"
+    if sleep.others_action not in OTHERS_ACTIONS:
+        sleep.others_action = "pause"
+    if sleep.fan_after_wake not in ("restore", "standard", "performance", "whisper"):
+        sleep.fan_after_wake = "restore"
+    sleep.countdown_seconds = max(0, min(60, sleep.countdown_seconds))
+    sleep.mouse_move_threshold_px = max(1, min(2000, sleep.mouse_move_threshold_px))
+    sleep.real_sleep_after_minutes = max(0, min(24 * 60, sleep.real_sleep_after_minutes))
+    sleep.battery_guard_percent = max(0, min(90, sleep.battery_guard_percent))
+    return sleep
 
 
 APP_FOLDER_NAME = "BrightnessTrayScheduler"
@@ -78,6 +121,7 @@ class ConfigStore:
                     for rule in config.schedule.rules
                 ],
             },
+            "sleep": sleep_settings_to_dict(config.sleep),
         }
         temp_path = self.config_path.with_suffix(".tmp")
         temp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -112,6 +156,10 @@ class ConfigStore:
             schedule.longitude = self._optional_float(schedule_data.get("longitude"))
             schedule.rules = self._parse_rules(schedule_data.get("rules"))
             config.schedule = schedule
+
+        sleep_data = data.get("sleep", {})
+        if isinstance(sleep_data, dict):
+            config.sleep = sleep_settings_from_dict(sleep_data)
 
         return config
 

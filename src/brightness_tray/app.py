@@ -21,6 +21,7 @@ from .icons import app_icon
 from .location import detect_location_from_ip
 from .models import AppConfig, ScheduleRule
 from .startup import set_startup_enabled
+from .sleep_ui import MODE_LABELS, SleepController
 from .sun_schedule import SunScheduleEngine
 from .themes import normalize_theme_name
 from .ui import BrightnessControlWindow, apply_app_theme
@@ -61,6 +62,18 @@ class TrayController(QObject):
         self.tray_icon.activated.connect(self._handle_tray_activation)
         self.tray_icon.show()
 
+        self.sleep = SleepController(
+            window=self.window,
+            get_config=lambda: self.config,
+            state_path=self.config_store.config_path.parent / "sleep_state.json",
+            notify=lambda title, text: self.tray_icon.showMessage(
+                title, text, QSystemTrayIcon.MessageIcon.Information, 4000
+            ),
+            parent=self,
+        )
+        self.window.sleep_requested.connect(self.sleep.request)
+        self.app.aboutToQuit.connect(self.sleep.shutdown)
+
         self._apply_startup_setting()
         self._resolve_location_if_needed()
         self._update_schedule_now(force_apply=True)
@@ -98,6 +111,22 @@ class TrayController(QObject):
 
         menu.addSeparator()
 
+        sleep_menu = menu.addMenu("Sleep")
+        for mode, label in MODE_LABELS.items():
+            action = QAction(label, self)
+            action.triggered.connect(
+                lambda _checked=False, chosen=mode: self.sleep.request(chosen)
+            )
+            sleep_menu.addAction(action)
+        sleep_menu.addSeparator()
+        sleep_settings_action = QAction("Sleep settings…", self)
+        sleep_settings_action.triggered.connect(
+            lambda _checked=False: self.window.open_sleep_settings_dialog()
+        )
+        sleep_menu.addAction(sleep_settings_action)
+
+        menu.addSeparator()
+
         quit_action = QAction("Quit", self)
         quit_action.triggered.connect(self._quit)
         menu.addAction(quit_action)
@@ -122,6 +151,7 @@ class TrayController(QObject):
         self.window.refresh_monitors_async()
 
     def _quit(self, _checked: bool = False) -> None:
+        self.sleep.shutdown()
         self.window.flush_pending_save()
         self.tray_icon.hide()
         self.app.quit()
@@ -253,6 +283,9 @@ class TrayController(QObject):
             self.tray_icon.setToolTip(tooltip)
 
     def _update_schedule_inner(self, force_apply: bool = False) -> None:
+        sleep = getattr(self, "sleep", None)
+        if sleep is not None and sleep.is_active:
+            return  # displays are dimmed for sleep; don't fight it
         if self.window.is_ambient_auto_enabled():
             if self.config.schedule.enabled:
                 self.window.set_schedule_status(

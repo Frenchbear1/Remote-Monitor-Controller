@@ -3,7 +3,9 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime
 import math
+import threading
 import time as wall_time
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QRegularExpression, QSize, QTimer, Qt, Signal
@@ -37,6 +39,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -74,12 +77,14 @@ from .glass import (
 from .icons import glyph_icon
 from .location import LocationContext, detect_location_context_from_ip
 from .models import AppConfig, ScheduleRule, clamp_brightness, default_schedule_rules
+from .sleep_ui import MODE_DESCRIPTIONS, MODE_LABELS, SleepSettingsDialog
 from .themes import (
     THEME_OPTIONS,
     active_theme,
     build_stylesheet,
     normalize_theme_name,
     qcolor,
+    rgba,
     set_active_theme,
 )
 from .workers import run_async
@@ -2672,6 +2677,7 @@ class SettingsDialog(QDialog):
 
 class BrightnessControlWindow(QWidget):
     settings_changed = Signal(object)
+    sleep_requested = Signal(str)  # "" = the default mode from Sleep settings
     write_failed = Signal(str)
     write_recovered = Signal(str)
     _AMBIENT_TIMER_INTERVAL_MS = 1_100
@@ -2733,8 +2739,27 @@ class BrightnessControlWindow(QWidget):
         self.info_label.setObjectName("muted")
         self.info_label.setWordWrap(True)
         header_row.addWidget(self.info_label, stretch=1)
+        # Split button: moon = default sleep mode, slim chevron = pick a mode / settings.
+        self.sleep_split = QFrame()
+        self.sleep_split.setObjectName("sleepSplit")
+        self.sleep_split.setFixedSize(52, 34)
+        split_layout = QHBoxLayout(self.sleep_split)
+        split_layout.setContentsMargins(1, 1, 1, 1)
+        split_layout.setSpacing(0)
+        self.sleep_button = _flat_tool_button("moon", "Sleep")
+        self.sleep_button.setObjectName("sleepMain")
+        self.sleep_button.setFixedSize(32, 32)
+        self.sleep_menu_button = _flat_tool_button("chevron", "More sleep modes and settings")
+        self.sleep_menu_button.setObjectName("sleepMore")
+        self.sleep_menu_button.setFixedSize(18, 32)
+        self.sleep_menu_button.setIconSize(QSize(10, 10))
+        self.sleep_menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.sleep_menu_button.setMenu(self._build_sleep_menu())
+        split_layout.addWidget(self.sleep_button)
+        split_layout.addWidget(self.sleep_menu_button)
         self.refresh_button = _flat_tool_button("refresh", "Refresh monitors")
         self.settings_button = _flat_tool_button("settings", "Settings")
+        header_row.addWidget(self.sleep_split)
         header_row.addWidget(self.refresh_button)
         header_row.addWidget(self.settings_button)
         root_layout.addLayout(header_row)
@@ -2805,6 +2830,7 @@ class BrightnessControlWindow(QWidget):
         monitors_layout.addWidget(self.monitor_scroll)
         root_layout.addWidget(self.monitors_group)
 
+        self.sleep_button.clicked.connect(lambda _checked=False: self.sleep_requested.emit(""))
         self.refresh_button.clicked.connect(lambda _checked=False: self._handle_refresh_button())
         self.settings_button.clicked.connect(lambda _checked=False: self._open_settings_dialog())
         self.global_slider.valueChanged.connect(self._handle_global_slider_change)
@@ -3094,6 +3120,151 @@ class BrightnessControlWindow(QWidget):
     def _refresh_toolbar_icons(self) -> None:
         self.refresh_button.setIcon(self._load_refresh_icon())
         self.settings_button.setIcon(self._build_settings_icon())
+        theme = active_theme()
+        self.sleep_button.setIcon(glyph_icon("moon", theme.fg))
+        self.sleep_menu_button.setIcon(glyph_icon("chevron", theme.fg))
+        line = rgba(theme.card_border)
+        self.sleep_split.setStyleSheet(
+            f"QFrame#sleepSplit {{ background: {rgba(theme.card)}; border: 1px solid {line};"
+            " border-radius: 10px; }"
+            " QToolButton#sleepMain, QToolButton#sleepMore { border: none; padding: 0; }"
+            " QToolButton#sleepMain { border-radius: 0; border-top-left-radius: 9px;"
+            " border-bottom-left-radius: 9px; }"
+            f" QToolButton#sleepMore {{ border-left: 1px solid {line}; border-radius: 0;"
+            " border-top-right-radius: 9px; border-bottom-right-radius: 9px; }"
+            " QToolButton#sleepMore::menu-indicator { image: none; width: 0; }"
+            f" QToolButton#sleepMain:hover, QToolButton#sleepMore:hover {{ background: {rgba(theme.hover)}; }}"
+            f" QToolButton#sleepMain:pressed, QToolButton#sleepMore:pressed {{ background: {rgba(theme.field)}; }}"
+        )
+
+    # ---- Sleep ---------------------------------------------------------------------------
+
+    def _build_sleep_menu(self) -> QMenu:
+        menu = QMenu(self)
+        for mode, label in MODE_LABELS.items():
+            action = menu.addAction(label)
+            action.setToolTip(MODE_DESCRIPTIONS[mode])
+            action.triggered.connect(
+                lambda _checked=False, chosen=mode: self.sleep_requested.emit(chosen)
+            )
+        menu.addSeparator()
+        settings_action = menu.addAction("Sleep settings…")
+        settings_action.triggered.connect(lambda _checked=False: self.open_sleep_settings_dialog())
+        menu.aboutToShow.connect(self._mark_default_sleep_mode)
+        return menu
+
+    def _mark_default_sleep_mode(self) -> None:
+        default_label = MODE_LABELS.get(self.config.sleep.default_mode, "")
+        for action in self.sleep_menu_button.menu().actions():
+            font = action.font()
+            font.setBold(action.text() == default_label)
+            action.setFont(font)
+
+    def open_sleep_settings_dialog(self) -> None:
+        self.close_all_popups()
+        dialog = SleepSettingsDialog(self.config, parent=None)
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.updated_config is None:
+            return
+        self.config = dialog.updated_config
+        self.config_store.save(self.config)
+        self.settings_changed.emit(self.config)
+
+    _DDC_POWER_MODE = 0xD6  # VCP code: 1 = on, 4 = off
+    _DDC_CONTRAST = 0x12
+
+    def begin_sleep_dim(
+        self,
+        power_off_externals: bool = False,
+        remember: Callable[[str, int | bool], None] | None = None,
+        before: Callable[[], None] | None = None,
+    ) -> tuple[dict[str, int], bool]:
+        """Make every detected display as dark as possible without touching saved levels.
+
+        Returns (brightness to restore, whether monitors are being powered off). With
+        ``power_off_externals`` DDC/CI monitors are switched off like their power button (many
+        then disconnect, and Windows may fall back to the laptop screen: the sleep controller
+        re-covers that). Otherwise their contrast goes to 0, which keeps them connected but
+        nearly black. ``remember(key, value)`` is called with each original contrast (and
+        ``("power_off", True)``) so a crash can still undo it."""
+        snapshot = {row.monitor.key: row.slider.value() for row in self.monitor_rows}
+        self._ambient_was_running = self._ambient_timer.isActive()
+        self._ambient_timer.stop()
+        monitors = [row.monitor for row in self.monitor_rows]
+        power_off = power_off_externals
+        self._sleep_powered_off = power_off
+        self._sleep_contrast: dict[str, int] = {}
+        contrast_store = self._sleep_contrast
+
+        def work() -> None:
+            if before is not None:
+                try:
+                    before()  # e.g. dim the laptop screen first, so it can't flash later
+                except Exception:
+                    pass
+            with com_initialized():
+                for monitor in monitors:
+                    self.service.set_brightness(monitor, 0)
+                for monitor in monitors:
+                    if power_off:
+                        if remember is not None:
+                            remember("power_off", True)
+                        self.service.set_picture_control(monitor, self._DDC_POWER_MODE, 4)
+                        continue
+                    contrast = self.service.get_vcp_value(monitor, self._DDC_CONTRAST)
+                    if contrast:
+                        contrast_store[monitor.key] = contrast
+                        if remember is not None:
+                            remember(monitor.key, contrast)
+                        self.service.set_picture_control(monitor, self._DDC_CONTRAST, 0)
+
+        threading.Thread(target=work, daemon=True).start()
+        return snapshot, power_off
+
+    def end_sleep_dim(
+        self,
+        snapshot: dict[str, int],
+        contrast: dict[str, int] | None = None,
+        powered_off: bool | None = None,
+    ) -> None:
+        """Undo begin_sleep_dim. The optional arguments are for undoing a crashed session."""
+        monitors = [row.monitor for row in self.monitor_rows]
+        if powered_off is None:
+            powered_off = getattr(self, "_sleep_powered_off", False)
+        contrast = dict(contrast if contrast is not None else getattr(self, "_sleep_contrast", {}))
+        self._sleep_powered_off = False
+        self._sleep_contrast = {}
+
+        def work() -> None:
+            with com_initialized():
+                if powered_off:
+                    # A monitor that disconnected when it powered off may come back under a
+                    # new handle, so also try everything Windows can see right now.
+                    targets = list(monitors)
+                    try:
+                        targets += self.service.refresh_monitors()
+                    except Exception:
+                        pass
+                    for monitor in targets:
+                        self.service.set_picture_control(monitor, self._DDC_POWER_MODE, 1)
+                    wall_time.sleep(1.5)  # monitors ignore DDC for a moment while powering up
+                for monitor in monitors:
+                    original = contrast.get(monitor.key)
+                    if original:
+                        for _attempt in range(3):
+                            if self.service.set_picture_control(monitor, self._DDC_CONTRAST, original):
+                                break
+                            wall_time.sleep(0.5)
+                    level = snapshot.get(monitor.key)
+                    if level is None:
+                        continue
+                    for _attempt in range(3):
+                        if self.service.set_brightness(monitor, level):
+                            break
+                        wall_time.sleep(0.7)
+
+        threading.Thread(target=work, daemon=True).start()
+        if getattr(self, "_ambient_was_running", False):
+            self._ambient_timer.start()
 
     def event(self, event) -> bool:  # type: ignore[override]
         if event.type() == QEvent.Type.StyleChange and hasattr(self, "settings_button"):

@@ -70,6 +70,20 @@ def _draw_glyph(painter: QPainter, kind: str, color: QColor) -> None:
                 QPointF(32 + math.cos(angle) * 17, 32 + math.sin(angle) * 17),
                 QPointF(32 + math.cos(angle) * 24, 32 + math.sin(angle) * 24),
             )
+    elif kind == "moon":
+        moon = QPainterPath()
+        moon.addEllipse(QPointF(32, 32), 21, 21)
+        bite = QPainterPath()
+        bite.addEllipse(QPointF(44, 22), 18, 18)
+        painter.drawPath(moon.subtracted(bite))
+        painter.setBrush(QBrush(color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(49, 44), 2.6, 2.6)
+        painter.drawEllipse(QPointF(55, 34), 1.8, 1.8)
+    elif kind == "chevron":
+        painter.setPen(_pen(color, 6.0))
+        painter.drawLine(QPointF(18, 25), QPointF(32, 39))
+        painter.drawLine(QPointF(32, 39), QPointF(46, 25))
     elif kind == "link":
         painter.drawRoundedRect(QRectF(8, 22, 28, 20), 10, 10)
         painter.drawRoundedRect(QRectF(28, 22, 28, 20), 10, 10)

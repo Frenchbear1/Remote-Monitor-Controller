@@ -162,6 +162,17 @@ class BrightnessService:
             self._picture_controls_cache[monitor.key] = cloned_controls
             return self._clone_picture_controls(cloned_controls)
 
+    def get_vcp_value(self, monitor: MonitorHandle, code: int) -> int | None:
+        """Read one DDC/CI setting (e.g. 0x12 contrast) from a monitor, or None."""
+        if self._normalize_method(monitor.method_name) != "vcp":
+            return None
+        with self._io_lock:
+            with self._open_vcp_monitor_handle(monitor.display_index) as (has_handle, handle):
+                if not has_handle:
+                    return None
+                feature = self._read_vcp_feature(handle, code, max_tries=3)
+                return feature[0] if feature is not None else None
+
     def set_picture_control(self, monitor: MonitorHandle, code: int, value: int) -> bool:
         if self._normalize_method(monitor.method_name) != "vcp":
             return False
